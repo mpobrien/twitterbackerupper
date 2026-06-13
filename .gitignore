@@ -1,0 +1,22 @@
+# credentials & session
+.env
+cookies.json
+
+# backup data
+backups/
+
+# python
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# editors
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
