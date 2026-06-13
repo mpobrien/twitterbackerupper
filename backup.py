@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import json
 import os
@@ -39,9 +40,9 @@ USERNAME = os.getenv("TWITTER_USERNAME")
 EMAIL    = os.getenv("TWITTER_EMAIL")
 PASSWORD = os.getenv("TWITTER_PASSWORD")
 
-COOKIE_FILE       = "cookies.json"
-BACKUPS_DIR       = Path("backups")
-RATE_LIMIT_DELAY  = 2.0
+COOKIE_FILE      = "cookies.json"
+BACKUPS_DIR      = Path("backups")
+RATE_LIMIT_DELAY = 2.0
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -142,9 +143,10 @@ async def download_media(http: httpx.AsyncClient, url: str, dest: Path) -> bool:
 
 # ── core backup loop ──────────────────────────────────────────────────────────
 
-async def run_backup(kind: str, first_page, http: httpx.AsyncClient):
+async def run_backup(kind: str, first_page, http: httpx.AsyncClient,
+                     no_media: bool = False, limit: int | None = None):
     """Fetch pages and write each tweet to JSONL immediately. Stops when known tweets are reached."""
-    out_dir  = BACKUPS_DIR / kind
+    out_dir    = BACKUPS_DIR / kind
     out_dir.mkdir(parents=True, exist_ok=True)
     jsonl_path = out_dir / "tweets.jsonl"
     media_dir  = out_dir / "media"
@@ -164,6 +166,11 @@ async def run_backup(kind: str, first_page, http: httpx.AsyncClient):
 
             hit_known = False
             for tweet in page:
+                if limit is not None and written >= limit:
+                    print(f"  Reached --limit {limit}, stopping.")
+                    hit_known = True
+                    break
+
                 if tweet.id in known_ids:
                     print(f"  Reached already-saved tweet {tweet.id} — stopping.")
                     hit_known = True
@@ -180,13 +187,14 @@ async def run_backup(kind: str, first_page, http: httpx.AsyncClient):
                 suffix = f" ({len(media_items)} media)" if media_items else ""
                 print(f"  [{written + 1}] {record['id']} @{record['author']['screen_name']}{suffix}")
 
-                for i, m in enumerate(record["media"]):
-                    url = m.get("url")
-                    if not url:
-                        continue
-                    dest = media_dir / f"{record['id']}_{i}.{url_to_ext(url)}"
-                    if await download_media(http, url, dest):
-                        m["local_path"] = str(dest)
+                if not no_media:
+                    for i, m in enumerate(record["media"]):
+                        url = m.get("url")
+                        if not url:
+                            continue
+                        dest = media_dir / f"{record['id']}_{i}.{url_to_ext(url)}"
+                        if await download_media(http, url, dest):
+                            m["local_path"] = str(dest)
 
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
                 f.flush()
@@ -215,10 +223,27 @@ async def run_backup(kind: str, first_page, http: httpx.AsyncClient):
 # ── main ──────────────────────────────────────────────────────────────────────
 
 async def main():
+    parser = argparse.ArgumentParser(description="Back up Twitter likes and bookmarks.")
+    parser.add_argument("--cookies", default="cookies.json", metavar="PATH",
+                        help="Path to cookies.json (default: cookies.json)")
+    parser.add_argument("--output", default="backups", metavar="DIR",
+                        help="Root directory for backups (default: backups)")
+    parser.add_argument("--only", choices=["bookmarks", "likes"],
+                        help="Fetch only bookmarks or only likes")
+    parser.add_argument("--no-media", action="store_true",
+                        help="Skip downloading images and videos")
+    parser.add_argument("--limit", type=int, metavar="N",
+                        help="Stop after saving N new tweets (useful for testing)")
+    args = parser.parse_args()
+
+    global COOKIE_FILE, BACKUPS_DIR
+    COOKIE_FILE = args.cookies
+    BACKUPS_DIR = Path(args.output)
+
     client = Client("en-US")
 
     if Path(COOKIE_FILE).exists():
-        print("Loading saved session cookies...")
+        print(f"Loading session cookies from {COOKIE_FILE}...")
         client.load_cookies(COOKIE_FILE)
     elif all([USERNAME, EMAIL, PASSWORD]):
         print("Logging in...")
@@ -232,24 +257,26 @@ async def main():
             "  • Or run: python login_google.py"
         )
 
+    kwargs = {"no_media": args.no_media, "limit": args.limit}
+
     async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0"}) as http:
 
-        # Bookmarks
-        print("\nFetching bookmarks...")
-        try:
-            await run_backup("bookmarks", await client.get_bookmarks(count=100), http)
-        except Exception as e:
-            print(f"Bookmarks failed: {e}")
+        if args.only != "likes":
+            print("\nFetching bookmarks...")
+            try:
+                await run_backup("bookmarks", await client.get_bookmarks(count=100), http, **kwargs)
+            except Exception as e:
+                print(f"Bookmarks failed: {e}")
 
-        # Likes
-        print("\nFetching likes...")
-        try:
-            user_id = get_user_id_from_cookies(COOKIE_FILE)
-            if not user_id:
-                raise RuntimeError("Could not find user ID in cookies (twid cookie missing).")
-            await run_backup("likes", await client.get_user_tweets(user_id, "Likes", count=100), http)
-        except Exception as e:
-            print(f"Likes failed: {e}")
+        if args.only != "bookmarks":
+            print("\nFetching likes...")
+            try:
+                user_id = get_user_id_from_cookies(COOKIE_FILE)
+                if not user_id:
+                    raise RuntimeError("Could not find user ID in cookies (twid cookie missing).")
+                await run_backup("likes", await client.get_user_tweets(user_id, "Likes", count=100), http, **kwargs)
+            except Exception as e:
+                print(f"Likes failed: {e}")
 
     print("\nAll done!")
 
