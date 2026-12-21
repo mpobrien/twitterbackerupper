@@ -155,15 +155,42 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .pbtn:hover:not(:disabled) { border-color: var(--blue); color: var(--blue); }
 .pbtn.cur { background: var(--blue); color: #fff; border-color: var(--blue); }
 .pbtn:disabled { opacity: .35; cursor: default; }
+.page-jump { display: flex; align-items: center; gap: 5px; font-size: 0.82rem; color: var(--sub); margin-left: 6px; }
+.page-jump input {
+  width: 48px; padding: 4px 7px; text-align: center;
+  border: 1px solid var(--border); border-radius: 20px;
+  font-size: 0.82rem; outline: none; transition: border-color .15s;
+}
+.page-jump input:focus { border-color: var(--blue); }
 
 /* ── empty ── */
 .empty { grid-column: 1/-1; text-align: center; padding: 60px 20px; color: var(--sub); }
 .empty h2 { margin-bottom: 6px; }
 
 /* ── lightbox ── */
-#lb { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.92); z-index: 999; align-items: center; justify-content: center; cursor: zoom-out; }
+#lb { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.92); z-index: 999; flex-direction: column; align-items: center; justify-content: center; }
 #lb.on { display: flex; }
-#lb img { max-width: 92vw; max-height: 92vh; object-fit: contain; border-radius: 4px; }
+#lb-media { display: flex; align-items: center; justify-content: center; max-width: 92vw; max-height: 82vh; }
+#lb-media img { max-width: 100%; max-height: 82vh; object-fit: contain; border-radius: 4px; display: block; }
+#lb-media video { max-width: 100%; max-height: 82vh; border-radius: 4px; display: block; }
+#lb-bar { display: flex; align-items: center; gap: 16px; margin-top: 14px; }
+.lb-btn {
+  background: rgba(255,255,255,.15); border: none; color: #fff;
+  width: 40px; height: 40px; border-radius: 50%; font-size: 1.1rem;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+  transition: background .15s;
+}
+.lb-btn:hover { background: rgba(255,255,255,.28); }
+.lb-btn:disabled { opacity: .25; cursor: default; }
+#lb-counter { color: rgba(255,255,255,.7); font-size: 0.85rem; min-width: 40px; text-align: center; }
+#lb-close {
+  position: absolute; top: 14px; right: 18px;
+  background: rgba(255,255,255,.15); border: none; color: #fff;
+  width: 36px; height: 36px; border-radius: 50%; font-size: 1.1rem;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+  transition: background .15s;
+}
+#lb-close:hover { background: rgba(255,255,255,.28); }
 </style>
 </head>
 <body>
@@ -183,7 +210,15 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 
 <div id="grid"></div>
 <div id="pagination"></div>
-<div id="lb"><img id="lb-img" src="" alt=""></div>
+<div id="lb">
+  <button id="lb-close" onclick="lbClose()">✕</button>
+  <div id="lb-media"></div>
+  <div id="lb-bar">
+    <button class="lb-btn" id="lb-prev" onclick="lbStep(-1)">←</button>
+    <span id="lb-counter"></span>
+    <button class="lb-btn" id="lb-next" onclick="lbStep(1)">→</button>
+  </div>
+</div>
 
 <script>
 const DATA = __DATA__;
@@ -191,6 +226,8 @@ const PAGE = 48;
 const COLORS = ['#1d9bf0','#7856ff','#ff7a00','#00ba7c','#f91880','#ff6c5f'];
 
 let tab = 'bookmarks', query = '', page = 0, filtered = [];
+let PAGE_MEDIA = []; // media list per card in the current rendered page
+let lbCard = 0, lbIdx = 0;
 
 function color(s) {
   let h = 0;
@@ -207,21 +244,21 @@ function esc(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
-function mediaHtml(items) {
+function mediaHtml(items, cardIdx) {
   const valid = items.filter(m => m.src || m.url).slice(0, 4);
   if (!valid.length) return '';
   const n = valid.length;
-  const cells = valid.map(m => {
+  const cells = valid.map((m, i) => {
     const src = esc(m.src || m.url);
     if (m.type === 'photo') {
-      return `<div class="mi photo" onclick="lb('${src}')"><img src="${src}" loading="lazy" alt=""></div>`;
+      return `<div class="mi photo" onclick="lbOpen(${cardIdx},${i})"><img src="${src}" loading="lazy" alt=""></div>`;
     }
     return `<div class="mi"><video src="${src}" controls preload="none"></video></div>`;
   }).join('');
   return `<div class="media-grid n${n}">${cells}</div>`;
 }
 
-function cardHtml(t) {
+function cardHtml(t, cardIdx) {
   const initial = (t.name || t.handle || '?')[0].toUpperCase();
   const bg = color(t.handle || t.name);
   return `<div class="card">
@@ -233,7 +270,7 @@ function cardHtml(t) {
       </div>
     </div>
     <div class="card-text">${esc(t.text).replace(/\n/g,'<br>')}</div>
-    ${mediaHtml(t.media || [])}
+    ${mediaHtml(t.media || [], cardIdx)}
     <div class="card-foot">
       <span>${fmtDate(t.date)}</span>
       <a class="orig-link" href="${esc(t.url)}" target="_blank" rel="noopener">↗ Original</a>
@@ -255,9 +292,10 @@ function filter() {
 
 function render() {
   const slice = filtered.slice(page * PAGE, (page + 1) * PAGE);
+  PAGE_MEDIA = slice.map(t => (t.media || []).filter(m => m.src || m.url).slice(0, 4));
   const grid = document.getElementById('grid');
   grid.innerHTML = slice.length
-    ? slice.map(cardHtml).join('')
+    ? slice.map((t, i) => cardHtml(t, i)).join('')
     : '<div class="empty"><h2>No results</h2><p>Try a different search.</p></div>';
 
   document.getElementById('result-count').textContent =
@@ -280,6 +318,12 @@ function renderPager() {
     prev = p;
   }
   html += `<button class="pbtn" onclick="go(${page+1})" ${page>=pages-1?'disabled':''}>Next →</button>`;
+  html += `<span class="page-jump">
+    <span>go to</span>
+    <input id="page-input" type="number" min="1" max="${pages}" placeholder="${page+1}"
+      onkeydown="if(event.key==='Enter'){const v=parseInt(this.value);if(v>=1&&v<=${pages})go(v-1);this.value='';this.placeholder=page+1;}">
+    <span>of ${pages}</span>
+  </span>`;
   el.innerHTML = html;
 }
 
@@ -289,15 +333,51 @@ function go(p) {
   window.scrollTo({top:0, behavior:'smooth'});
 }
 
-function lb(src) {
-  document.getElementById('lb-img').src = src;
+function lbOpen(cardIdx, mediaIdx) {
+  lbCard = cardIdx;
+  lbIdx = mediaIdx;
+  lbRender();
   document.getElementById('lb').classList.add('on');
 }
-document.getElementById('lb').addEventListener('click', () => {
+
+function lbRender() {
+  const items = PAGE_MEDIA[lbCard] || [];
+  const m = items[lbIdx];
+  if (!m) return;
+  const src = m.src || m.url;
+  const el = document.getElementById('lb-media');
+  if (m.type === 'photo') {
+    el.innerHTML = `<img src="${esc(src)}" alt="">`;
+  } else {
+    el.innerHTML = `<video src="${esc(src)}" controls autoplay></video>`;
+  }
+  const multi = items.length > 1;
+  document.getElementById('lb-bar').style.display = multi ? 'flex' : 'none';
+  document.getElementById('lb-prev').disabled = lbIdx === 0;
+  document.getElementById('lb-next').disabled = lbIdx === items.length - 1;
+  document.getElementById('lb-counter').textContent = multi ? `${lbIdx + 1} / ${items.length}` : '';
+}
+
+function lbStep(dir) {
+  const items = PAGE_MEDIA[lbCard] || [];
+  lbIdx = Math.max(0, Math.min(items.length - 1, lbIdx + dir));
+  lbRender();
+}
+
+function lbClose() {
   document.getElementById('lb').classList.remove('on');
+  document.getElementById('lb-media').innerHTML = '';
+}
+
+document.getElementById('lb').addEventListener('click', e => {
+  if (e.target === document.getElementById('lb')) lbClose();
 });
+
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') document.getElementById('lb').classList.remove('on');
+  if (!document.getElementById('lb').classList.contains('on')) return;
+  if (e.key === 'Escape')      lbClose();
+  if (e.key === 'ArrowLeft')   lbStep(-1);
+  if (e.key === 'ArrowRight')  lbStep(1);
 });
 
 document.querySelectorAll('.tab').forEach(btn => {
